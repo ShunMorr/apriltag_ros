@@ -1,10 +1,15 @@
 #include <Eigen/Geometry>
 #include <apriltag/common/matd.h>
 #include <apriltag_pose.h>
+#include <geometry_msgs/msg/pose.hpp>
 #include <geometry_msgs/msg/quaternion.hpp>
+#include <geometry_msgs/msg/transform.hpp>
 #include <geometry_msgs/msg/vector3.hpp>
 #include <opencv2/core/mat.hpp>
 #include <tf2/convert.h>
+#include <tf2/LinearMath/Quaternion.h>
+#include <tf2/LinearMath/Transform.h>
+#include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 
 template<>
 void tf2::convert(const Eigen::Quaterniond& eigen_quat, geometry_msgs::msg::Quaternion& msg_quat)
@@ -62,4 +67,26 @@ tf2::toMsg(const std::pair<cv::Mat_<double>, cv::Mat_<double>>& pose)
     tf2::convert(pose.first, t.translation);
     tf2::convert(q, t.rotation);
     return t;
+}
+
+// Convert tf2::Transform to geometry_msgs::msg::Pose
+geometry_msgs::msg::Pose transformToPose(const tf2::Transform& transform)
+{
+    geometry_msgs::msg::Pose pose;
+    pose.position.x = transform.getOrigin().x();
+    pose.position.y = transform.getOrigin().y();
+    pose.position.z = transform.getOrigin().z();
+    pose.orientation.x = transform.getRotation().x();
+    pose.orientation.y = transform.getRotation().y();
+    pose.orientation.z = transform.getRotation().z();
+    pose.orientation.w = transform.getRotation().w();
+    return pose;
+}
+
+// Compute inverse of a Transform
+tf2::Transform inverseTransform(const geometry_msgs::msg::Transform& transform)
+{
+    tf2::Transform tf;
+    tf2::fromMsg(transform, tf);
+    return tf.inverse();
 }

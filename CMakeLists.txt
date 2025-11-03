@@ -36,7 +36,9 @@ find_package(rclcpp REQUIRED)
 find_package(rclcpp_components REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(apriltag_msgs REQUIRED)
+find_package(cartographer_ros_msgs REQUIRED)
 find_package(tf2_ros REQUIRED)
+find_package(tf2_geometry_msgs REQUIRED)
 find_package(image_transport REQUIRED)
 find_package(cv_bridge REQUIRED)
 find_package(Eigen3 REQUIRED NO_MODULE)
@@ -106,6 +108,7 @@ target_link_libraries(AprilTagNode
     tags
     pose_estimation
     ${apriltag_msgs_TARGETS}
+    ${cartographer_ros_msgs_TARGETS}
     ${sensor_msgs_TARGETS}
     cv_bridge::cv_bridge
     image_transport::image_transport
@@ -114,6 +117,7 @@ target_link_libraries(AprilTagNode
     rclcpp_components::component_manager
     sensor_msgs::sensor_msgs_library
     tf2_ros::tf2_ros
+    ${tf2_geometry_msgs_TARGETS}
 )
 rclcpp_components_register_node(AprilTagNode
     PLUGIN "AprilTagNode"

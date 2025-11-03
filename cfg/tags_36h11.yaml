@@ -17,6 +17,12 @@
 
         pose_estimation_method: "pnp"   # method for estimating the tag pose
 
+        # Cartographer landmark settings
+        base_frame: "base_link"     # base frame for landmark transforms
+        landmark:
+            translation_weight: 1.0 # translation weight for landmarks
+            rotation_weight: 1.0    # rotation weight for landmarks
+
         # optional list of tags
         tag:
             ids: [9, 14]            # tag ID

@@ -2,22 +2,34 @@
 #include "pose_estimation.hpp"
 #include <apriltag_msgs/msg/april_tag_detection.hpp>
 #include <apriltag_msgs/msg/april_tag_detection_array.hpp>
+#include <cartographer_ros_msgs/msg/landmark_entry.hpp>
+#include <cartographer_ros_msgs/msg/landmark_list.hpp>
 #ifdef cv_bridge_HPP
 #include <cv_bridge/cv_bridge.hpp>
 #else
 #include <cv_bridge/cv_bridge.h>
 #endif
+#include <geometry_msgs/msg/pose.hpp>
 #include <image_transport/camera_subscriber.hpp>
 #include <image_transport/image_transport.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_components/register_node_macro.hpp>
 #include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/image.hpp>
+#include <tf2/LinearMath/Quaternion.h>
+#include <tf2/LinearMath/Transform.h>
+#include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
+#include <tf2_ros/buffer.h>
 #include <tf2_ros/transform_broadcaster.h>
+#include <tf2_ros/transform_listener.h>
 
 // apriltag
 #include "tag_functions.hpp"
 #include <apriltag.h>
+
+// forward declarations for helper functions
+geometry_msgs::msg::Pose transformToPose(const tf2::Transform& transform);
+tf2::Transform inverseTransform(const geometry_msgs::msg::Transform& transform);
 
 
 #define IF(N, V) \
@@ -80,7 +92,14 @@ private:
 
     const image_transport::CameraSubscriber sub_cam;
     const rclcpp::Publisher<apriltag_msgs::msg::AprilTagDetectionArray>::SharedPtr pub_detections;
+    const rclcpp::Publisher<cartographer_ros_msgs::msg::LandmarkList>::SharedPtr pub_landmarks;
     tf2_ros::TransformBroadcaster tf_broadcaster;
+    std::unique_ptr<tf2_ros::Buffer> tf_buffer;
+    std::shared_ptr<tf2_ros::TransformListener> tf_listener;
+
+    std::string base_frame;
+    double translation_weight;
+    double rotation_weight;
 
     pose_estimation_f estimate_pose = nullptr;
 
@@ -105,6 +124,7 @@ AprilTagNode::AprilTagNode(const rclcpp::NodeOptions& options)
         declare_parameter("image_transport", "raw", descr({}, true)),
         rmw_qos_profile_sensor_data)),
     pub_detections(create_publisher<apriltag_msgs::msg::AprilTagDetectionArray>("detections", rclcpp::QoS(1))),
+    pub_landmarks(create_publisher<cartographer_ros_msgs::msg::LandmarkList>("landmarks", rclcpp::QoS(1))),
     tf_broadcaster(this)
 {
     // read-only parameters
@@ -166,6 +186,15 @@ AprilTagNode::AprilTagNode(const rclcpp::NodeOptions& options)
     else {
         throw std::runtime_error("Unsupported tag family: " + tag_family);
     }
+
+    // Initialize TF buffer and listener for landmark transforms
+    tf_buffer = std::make_unique<tf2_ros::Buffer>(this->get_clock());
+    tf_listener = std::make_shared<tf2_ros::TransformListener>(*tf_buffer);
+
+    // Landmark parameters
+    base_frame = declare_parameter("base_frame", "base_link", descr("base frame for landmark transforms", true));
+    translation_weight = declare_parameter("landmark.translation_weight", 1.0, descr("translation weight for landmarks", true));
+    rotation_weight = declare_parameter("landmark.rotation_weight", 1.0, descr("rotation weight for landmarks", true));
 }
 
 AprilTagNode::~AprilTagNode()
@@ -205,6 +234,7 @@ void AprilTagNode::onCamera(const sensor_msgs::msg::Image::ConstSharedPtr& msg_i
     msg_detections.header = msg_img->header;
 
     std::vector<geometry_msgs::msg::TransformStamped> tfs;
+    std::vector<cartographer_ros_msgs::msg::LandmarkEntry> landmarks;
 
     for(int i = 0; i < zarray_size(detections); i++) {
         apriltag_detection_t* det;
@@ -235,13 +265,46 @@ void AprilTagNode::onCamera(const sensor_msgs::msg::Image::ConstSharedPtr& msg_i
 
         // 3D orientation and position
         if(estimate_pose != nullptr && calibrated) {
-            geometry_msgs::msg::TransformStamped tf;
-            tf.header = msg_img->header;
+            geometry_msgs::msg::TransformStamped tf_camera_to_tag;
+            tf_camera_to_tag.header = msg_img->header;
             // set child frame name by generic tag name or configured tag name
-            tf.child_frame_id = tag_frames.count(det->id) ? tag_frames.at(det->id) : std::string(det->family->name) + ":" + std::to_string(det->id);
+            tf_camera_to_tag.child_frame_id = tag_frames.count(det->id) ? tag_frames.at(det->id) : std::string(det->family->name) + ":" + std::to_string(det->id);
             const double size = tag_sizes.count(det->id) ? tag_sizes.at(det->id) : tag_edge_size;
-            tf.transform = estimate_pose(det, intrinsics, size);
-            tfs.push_back(tf);
+            tf_camera_to_tag.transform = estimate_pose(det, intrinsics, size);
+            tfs.push_back(tf_camera_to_tag);
+
+            // Create landmark for Cartographer
+            // Transform direction: apriltag_ros outputs camera->tag, but Cartographer expects tag->tracking (base)
+            try {
+                // Step 1: Invert transform to get tag->camera
+                tf2::Transform tf_tag_to_camera = inverseTransform(tf_camera_to_tag.transform);
+
+                // Step 2: Get camera->base transform from TF tree
+                geometry_msgs::msg::TransformStamped tf_camera_to_base;
+                tf_camera_to_base = tf_buffer->lookupTransform(
+                    base_frame,
+                    msg_img->header.frame_id,
+                    msg_img->header.stamp,
+                    rclcpp::Duration::from_seconds(0.1));
+
+                // Step 3: Compose transforms: tag->camera->base = tag->base
+                tf2::Transform tf_camera_to_base_tf2;
+                tf2::fromMsg(tf_camera_to_base.transform, tf_camera_to_base_tf2);
+                tf2::Transform tf_tag_to_base = tf_camera_to_base_tf2 * tf_tag_to_camera;
+
+                // Step 4: Create LandmarkEntry
+                cartographer_ros_msgs::msg::LandmarkEntry landmark;
+                landmark.id = tf_camera_to_tag.child_frame_id;
+                landmark.tracking_from_landmark_transform = transformToPose(tf_tag_to_base);
+                landmark.translation_weight = translation_weight;
+                landmark.rotation_weight = rotation_weight;
+                landmarks.push_back(landmark);
+            }
+            catch (const tf2::TransformException& ex) {
+                RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+                    "Could not transform from %s to %s for landmark: %s",
+                    msg_img->header.frame_id.c_str(), base_frame.c_str(), ex.what());
+            }
         }
     }
 
@@ -249,6 +312,14 @@ void AprilTagNode::onCamera(const sensor_msgs::msg::Image::ConstSharedPtr& msg_i
 
     if(estimate_pose != nullptr)
         tf_broadcaster.sendTransform(tfs);
+
+    // Publish landmarks for Cartographer
+    // Always publish LandmarkList, even if empty (Cartographer requirement)
+    cartographer_ros_msgs::msg::LandmarkList msg_landmarks;
+    msg_landmarks.header = msg_img->header;
+    msg_landmarks.header.frame_id = base_frame;  // Change frame to base_frame
+    msg_landmarks.landmarks = landmarks;
+    pub_landmarks->publish(msg_landmarks);
 
     apriltag_detections_destroy(detections);
 }
