@@ -1,0 +1,30 @@
+launch:
+- arg:
+    name: config_file
+    default: $(find-pkg-share apriltag_ros)/cfg/tags_36h11.yaml
+
+- arg:
+    name: image_topic
+    default: /camera/image_rect
+
+- arg:
+    name: camera_info_topic
+    default: /camera/camera_info
+
+- arg:
+    name: namespace
+    default: apriltag
+
+- node:
+    pkg: apriltag_ros
+    exec: apriltag_node
+    name: apriltag
+    namespace: $(var namespace)
+    param:
+    - from: $(var config_file)
+    remap:
+    - from: image_rect
+      to: $(var image_topic)
+    - from: camera_info
+      to: $(var camera_info_topic)
+    output: screen
